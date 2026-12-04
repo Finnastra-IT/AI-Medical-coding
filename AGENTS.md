@@ -396,7 +396,8 @@ before Analyze without being asked.
 
 **"Reset"** (also in `SoapInput.tsx`, next to Clean Note/Analyze Note) clears all of
 the case's top-level state at once — `soapNote`, `summary`, and `codes` (plus `caseId`
-and `payerType`/`analyzedPayerType`, which are just as case-specific) — via
+and `payerType`/`analyzedPayerType`, which are just as case-specific — `payerType`
+goes back to its Commercial default, see "Payer type" below) — via
 `handleReset` in `page.tsx`, not just the textarea; this is deliberate, since a
 half-reset (e.g. clearing the note but leaving a stale summary/codes table on screen)
 would be more confusing than not resetting at all. It's disabled whenever there's
@@ -1268,8 +1269,8 @@ deliverable table" than it would be in the full-detail Summary view. Instead:
 
 The same note can need different codes/modifiers depending on who's billed. The two
 payer types the coders actually bill — **Medicare** (traditional Part B,
-fee-for-service) and **Commercial** (private insurers) — are a required, per-case
-choice made before Analyze. Medicare Advantage and Medicaid were deliberately left
+fee-for-service) and **Commercial** (private insurers) — are always set to one or
+the other before Analyze (there is no "none" state). Medicare Advantage and Medicaid were deliberately left
 out (not asked for yet); add them as new `PayerType` members with their own
 `PAYER_CONTEXT` (and, if needed, `TELEHEALTH_RULES`) entry when they are, rather
 than folding them into one of these two.
@@ -1333,16 +1334,34 @@ than folding them into one of these two.
   `SummaryPanel.tsx` as a teal "`<Payer>` Notes" list (teal, not amber, since they're
   reminders rather than unresolved gaps), and a "`<Payer>` rules" badge in the
   panel header shows which payer the summary was generated under.
-- **UI** (`SoapInput.tsx`): a two-option radio-group selector above the action
-  buttons, starting unselected for every case. Analyze stays clickable without
-  one (but renders muted) and shows an inline amber "Select a payer type first"
-  hint on click or ⌘/Ctrl+Enter — the same "explain, don't silently disable"
-  pattern as the Case ID hint in `CodesTable.tsx`.
+- **Default: Commercial, every case, nothing remembered.** `payerType` is plain
+  `useState` in `page.tsx`, starting at `DEFAULT_PAYER_TYPE = "Commercial"` (its
+  rules match how the app behaved before payer types existed — `95` on
+  telehealth), and Reset puts it back there. The coder decides per case. History,
+  so this doesn't get re-litigated: v1 started unselected and blocked Analyze with a
+  "Select a payer type first" hint — the user asked for a default instead. v2 then
+  remembered the coder's last-used choice in localStorage (`lib/payerPreference.ts`,
+  via `useSyncExternalStore`) — the user explicitly rejected that too ("don't want
+  the preference in browser, let the coder decide each time"), and the file was
+  deleted. Don't reintroduce browser/localStorage persistence of the payer type
+  without being asked. The stale-results bar (below) and the summary's payer badge
+  are what surface a payer the coder forgot to change.
+- **UI** (`components/PayerTypeSelector.tsx`, rendered by `SoapInput.tsx` above the
+  action buttons): two selectable tiles (radio dot + name), **Commercial first**
+  (it's the default), rather than a tiny segmented toggle — it's a
+  consequential per-case setting, so it gets a bigger target. The tiles briefly had a
+  one-line description each ("Traditional Medicare Part B" / "Private insurers…");
+  the user removed them as unnecessary, so don't add them back unasked. Follows the
+  WAI-ARIA radio-group pattern: `role="radiogroup"`/`role="radio"`, one tab stop (the
+  selected tile, `tabIndex` 0, others -1), arrow keys move the selection and focus in
+  `PAYER_OPTIONS` order, and each tile has an explicit `aria-label` (without it, the
+  accessibility tree showed the radios as unnamed).
 - **`payerType` vs. `analyzedPayerType`** (`page.tsx`): the selector's current value
   and the payer the shown summary/codes were actually generated under are tracked
   separately. Changing the selector after Analyze doesn't re-run anything or
-  relabel the codes — it shows an amber "generated for X — re-analyze to apply Y"
-  note in `SoapInput.tsx`, and both the summary badge and the Excel export keep
+  relabel the codes — `PayerTypeSelector` shows an amber bar ("Current results use
+  **X** rules.") with a one-click **"Re-analyze as Y"** button (same request path as
+  Analyze), and both the summary badge and the Excel export keep
   using `analyzedPayerType`, so exported rows are always tagged with the payer
   their codes were actually produced for. Don't collapse these into one piece of
   state.
@@ -1350,14 +1369,18 @@ than folding them into one of these two.
   own analysis. A deterministic, code-side payer check over the live codes table
   (so manually-added rows are covered too) was discussed as a follow-up but not
   built.
-- **Verified end-to-end in the running app** (logged in, same video-visit note):
-  Analyze with no payer → the amber hint, no request sent; Medicare → "Medicare
+- **Verified end-to-end in the running app** (logged in, same video-visit note).
+  Current version: page load → Commercial selected; pick Medicare + reload → back to
+  Commercial (nothing remembered); ArrowRight/ArrowLeft on the focused tile →
+  selection and focus move together; analyze as Medicare, pick Commercial → stale
+  bar with "Re-analyze as Commercial" → click it → "Commercial rules" badge, bar
+  gone, `Mod: 95` row; Reset → note/summary/codes cleared, payer back to
+  Commercial. Earlier (pre-default) version, same note: Medicare →
   rules" badge, a "Medicare Notes" item naming POS 10 and "do not append modifier
   95", `99213` with no modifier in Suggested Codes; switching the selector to
   Commercial → the "generated for Medicare — re-analyze" warning, badge unchanged;
   re-analyze → "Commercial rules" badge, warning gone, `99213` with `Mod: 95` and a
-  Commercial note about `GT`/POS varying; Reset → payer selector back to
-  unselected. The Excel "Payer Type" column was verified separately with a
+  Commercial note about `GT`/POS varying. The Excel "Payer Type" column was verified separately with a
   standalone SheetJS script (old 9-column file → header upgraded, old rows still
   aligned, new row tagged), since the native file picker can't be automated.
 - **Known open issues noticed while building this — not payer-related, not fixed:**

@@ -16,6 +16,12 @@ import type {
   SuggestedCode,
 } from "@/lib/types";
 
+// Every case starts on Commercial: its rules match how the app behaved before
+// payer types existed (e.g. modifier 95 on telehealth). Deliberately not
+// remembered between cases or page loads — the coder decides each case. See
+// AGENTS.md "Payer type".
+const DEFAULT_PAYER_TYPE: PayerType = "Commercial";
+
 let manualCodeCounter = 0;
 let optumCodeCounter = 0;
 
@@ -56,11 +62,11 @@ export default function Home() {
   const [codes, setCodes] = useState<SuggestedCode[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [caseId, setCaseId] = useState("");
-  // The payer type currently selected for this case, and the one the shown
+  // The payer type selected for this case, and the one the shown
   // summary/codes were actually generated under — kept separately so
   // switching the selector after Analyze can warn that the codes are stale
   // rather than silently relabeling them. See AGENTS.md "Payer type".
-  const [payerType, setPayerType] = useState<PayerType | null>(null);
+  const [payerType, setPayerType] = useState<PayerType>(DEFAULT_PAYER_TYPE);
   const [analyzedPayerType, setAnalyzedPayerType] = useState<PayerType | null>(
     null
   );
@@ -72,7 +78,6 @@ export default function Home() {
   }, [summary, codes]);
 
   async function handleAnalyze() {
-    if (!payerType) return;
     setIsAnalyzing(true);
     try {
       const result = await analyzeNote(soapNote, payerType);
@@ -147,7 +152,7 @@ export default function Home() {
     setSummary(null);
     setCodes([]);
     setCaseId("");
-    setPayerType(null);
+    setPayerType(DEFAULT_PAYER_TYPE);
     setAnalyzedPayerType(null);
   }
 
@@ -196,7 +201,7 @@ export default function Home() {
                 summary !== null ||
                 codes.length > 0 ||
                 caseId.trim().length > 0 ||
-                payerType !== null
+                payerType !== DEFAULT_PAYER_TYPE
               }
               isAnalyzing={isAnalyzing}
             />
