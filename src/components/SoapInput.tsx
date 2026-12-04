@@ -9,6 +9,12 @@ import {
 } from "@/lib/api";
 import { deidentifySoapNote } from "@/lib/deidentify";
 import { SOAP_NOTE_PLACEHOLDER } from "@/lib/placeholders";
+import type { PayerType } from "@/lib/types";
+
+const PAYER_OPTIONS: { value: PayerType; label: string }[] = [
+  { value: "Medicare", label: "Medicare" },
+  { value: "Commercial", label: "Commercial" },
+];
 
 interface SoapInputProps {
   value: string;
@@ -17,6 +23,10 @@ interface SoapInputProps {
   onReset: () => void;
   canReset: boolean;
   isAnalyzing: boolean;
+  payerType: PayerType | null;
+  onPayerTypeChange: (payerType: PayerType) => void;
+  /** The payer type the currently-shown summary was generated under, if any. */
+  analyzedPayerType: PayerType | null;
 }
 
 export default function SoapInput({
@@ -26,10 +36,30 @@ export default function SoapInput({
   onReset,
   canReset,
   isAnalyzing,
+  payerType,
+  onPayerTypeChange,
+  analyzedPayerType,
 }: SoapInputProps) {
   const [isImporting, setIsImporting] = useState(false);
+  // Same "clickable, but explains itself" pattern as the Case ID hint in
+  // CodesTable.tsx — a disabled Analyze button with no payer chosen would
+  // give the coder no clue why nothing happens.
+  const [showPayerHint, setShowPayerHint] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isEmpty = value.trim().length === 0;
+  const payerChangedSinceAnalysis =
+    analyzedPayerType !== null &&
+    payerType !== null &&
+    payerType !== analyzedPayerType;
+
+  const handleAnalyzeRequest = () => {
+    if (isEmpty || isAnalyzing) return;
+    if (!payerType) {
+      setShowPayerHint(true);
+      return;
+    }
+    onAnalyze();
+  };
 
   const handleImportClick = () => fileInputRef.current?.click();
 
@@ -54,6 +84,7 @@ export default function SoapInput({
 
   const handleReset = () => {
     onReset();
+    setShowPayerHint(false);
     toast.success("Cleared note, summary, and codes");
   };
 
@@ -113,13 +144,66 @@ export default function SoapInput({
           // day shouldn't need to reach for the mouse every time.
           if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
             event.preventDefault();
-            if (!isEmpty && !isAnalyzing) onAnalyze();
+            handleAnalyzeRequest();
           }
         }}
         placeholder={SOAP_NOTE_PLACEHOLDER}
         autoFocus
         className="min-h-64 w-full flex-1 resize-y rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-sm text-slate-800 placeholder:text-slate-400 focus:border-teal-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500/30"
       />
+
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            id="payer-type-label"
+            className="text-xs font-semibold uppercase tracking-wide text-slate-400"
+          >
+            Payer type
+          </span>
+          <div
+            role="radiogroup"
+            aria-labelledby="payer-type-label"
+            className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5"
+          >
+            {PAYER_OPTIONS.map((option) => {
+              const isSelected = payerType === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  onClick={() => {
+                    onPayerTypeChange(option.value);
+                    setShowPayerHint(false);
+                  }}
+                  disabled={isAnalyzing}
+                  className={[
+                    "rounded-md px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-not-allowed",
+                    isSelected
+                      ? "bg-teal-600 text-white shadow-sm"
+                      : "text-slate-600 hover:bg-white hover:text-teal-700",
+                  ].join(" ")}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        {showPayerHint && !payerType && (
+          <p className="text-xs font-medium text-amber-700">
+            Select a payer type first — it changes which modifiers and codes
+            apply.
+          </p>
+        )}
+        {payerChangedSinceAnalysis && (
+          <p className="text-xs font-medium text-amber-700">
+            The summary and codes were generated for {analyzedPayerType}.
+            Re-analyze to apply {payerType} rules.
+          </p>
+        )}
+      </div>
 
       <div className="flex flex-wrap items-center gap-2">
         <button
@@ -134,10 +218,15 @@ export default function SoapInput({
 
         <button
           type="button"
-          onClick={onAnalyze}
+          onClick={handleAnalyzeRequest}
           disabled={isEmpty || isAnalyzing}
           title="Analyze Note (⌘/Ctrl+Enter)"
-          className="inline-flex items-center justify-center gap-2 self-start rounded-lg bg-teal-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-teal-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+          className={[
+            "inline-flex items-center justify-center gap-2 self-start rounded-lg px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400",
+            payerType
+              ? "bg-teal-600 text-white hover:bg-teal-700"
+              : "bg-slate-200 text-slate-500 hover:bg-slate-300",
+          ].join(" ")}
         >
           {isAnalyzing && (
             <svg

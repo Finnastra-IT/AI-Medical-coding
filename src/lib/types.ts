@@ -50,7 +50,20 @@ export interface ClinicalSummary {
   procedures: Procedure[];
   negations: Negation[];
   clarificationsNeeded: string[];
+  /**
+   * Payer-specific billing reminders for the coder (e.g. which telehealth
+   * place-of-service code applies under Medicare) — things to set or confirm
+   * on the claim for the analyzed `PayerType`. Distinct from
+   * `clarificationsNeeded`, which is questions for the provider.
+   */
+  payerNotes: string[];
 }
+
+/**
+ * Which payer's coding conventions the analysis applies — chosen by the coder
+ * per case, before Analyze. See AGENTS.md "Payer type".
+ */
+export type PayerType = "Medicare" | "Commercial";
 
 export type CodeType = "ICD-10" | "CPT" | "HCPCS" | "E/M";
 
@@ -79,6 +92,7 @@ export interface SuggestedCode {
 
 export interface AnalyzeRequest {
   soapNote: string;
+  payerType: PayerType;
 }
 
 // The Optum RealTime eContent term-search API's own casing/vocabulary for a

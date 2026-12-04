@@ -26,7 +26,10 @@ export async function POST(request: Request) {
   }
 
   try {
-    const summary = await analyzeWithOpenAI(parsed.data.soapNote);
+    const summary = await analyzeWithOpenAI(
+      parsed.data.soapNote,
+      parsed.data.payerType
+    );
     return NextResponse.json(summary);
   } catch (error) {
     if (error instanceof NotMedicalNoteError) {

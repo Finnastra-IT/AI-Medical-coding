@@ -11,7 +11,7 @@ A single-page **reference tool** for a medical coder: paste a SOAP note → AI-s
 clinical summary, **with OpenAI already assigning a code to each diagnosis and
 procedure as part of that same analysis** → those codes populate the Suggested Codes
 table automatically, no extra click needed → coder can add a code manually if the AI
-missed one, or pull one from Optum (see below). See `src/app/page.tsx` for the
+missed one, or pull one from Optum (see below). See `src/app/(protected)/page.tsx` for the
 end-to-end flow, especially `codesFromSummary` (the analysis → codes-table bridge).
 
 There used to be a second, bulk "Get Codes via Optum (Optional)" button here that sent
@@ -36,6 +36,12 @@ supports one. See "Domain model quirks worth knowing" below for the full shape.
 
 The model doesn't just transcribe whatever code the note already has, either — see
 "Codes are validated, not copied" below.
+
+The coder also picks a **payer type** (Medicare or Commercial) per case before
+Analyze, since some coding conventions differ between them (telehealth modifier vs.
+place-of-service, `59` vs. `XE`/`XS`/`XP`/`XU`, Medicare-only G-codes). The model is
+told the payer and applies most of these from its own knowledge; only telehealth is
+spelled out explicitly — see "Payer type — Medicare vs. Commercial" below.
 
 Before any of that, the coder can **import** a note (.txt/.docx/.pdf) or paste one in,
 then must explicitly run **"Clean Note"** to strip patient-identifying details before
@@ -67,6 +73,8 @@ above):
 - Next.js 16 (App Router, Turbopack), React 19, TypeScript (`strict: true`, no `any`)
 - Tailwind CSS v4 (utility classes only — no CSS modules, no styled-components)
 - Zod for request validation, Axios for the HTTP client, react-hot-toast for toasts
+- `pg` (server-only Postgres pool, `lib/db.ts`) and `bcryptjs` (password hashing,
+  `lib/auth.ts`) — the auth stack; see "Authentication & admin user management" below
 - `openai` — official OpenAI SDK (v7, Responses API), used server-side only in
   `src/lib/openai.ts`
 - `mammoth` (.docx) and `pdf-parse` (.pdf) — server-side-only text extraction for
@@ -103,6 +111,11 @@ above):
 - `src/lib/api.ts` — the only place that calls `axios` / hits `/api/*`. Components and
   `page.tsx` call these functions, never `fetch`/`axios` directly. `getErrorMessage`
   centralizes turning a caught error into a user-facing string.
+- `src/lib/dxReference.ts` — `computeDiagnosisLetters`/`resolveDxReference`, the
+  single shared implementation of the CMS-1500 diagnosis-pointer lettering. Pure and
+  dependency-free; used by both `CodesTable.tsx` (the on-screen "Dx Ref" column) and
+  `excelExport.ts` (the exported "Dx Ref" column) so the two can never disagree. See
+  "Diagnosis pointer hint" below.
 - `src/lib/placeholders.ts` — `SOAP_NOTE_PLACEHOLDER`, the example text shown as the
   textarea's `placeholder` in `SoapInput.tsx`. This is illustrative UI copy, not mock
   data — **there is no mock data or `MOCK_MODE` anywhere in this app**; every route
@@ -141,7 +154,9 @@ above):
 
 ## API routes: all three live, no stubs
 
-- `POST /api/analyze` → **live, always**. Calls OpenAI via `analyzeWithOpenAI` in
+- `POST /api/analyze` → **live, always**. Body `{ soapNote, payerType }`
+  (`analyzeRequestSchema`; `payerType` is required, `"Medicare" | "Commercial"`).
+  Calls OpenAI via `analyzeWithOpenAI` in
   `src/lib/openai.ts`, using `OPENAI_API_KEY` (and optional `OPENAI_MODEL`, default
   `gpt-5.4-mini` — chosen for interactive-latency structured extraction; bump to a
   `-pro` tier via env if accuracy matters more than speed) from `process.env` —
@@ -379,8 +394,9 @@ this is a workflow convention enforced by the UI copy and the review step, not a
 gate, per an explicit product decision; don't add a hard code-level gate forcing Clean
 before Analyze without being asked.
 
-**"Reset"** (also in `SoapInput.tsx`, next to Clean Note/Analyze Note) clears all three
-pieces of top-level state at once — `soapNote`, `summary`, and `codes` — via
+**"Reset"** (also in `SoapInput.tsx`, next to Clean Note/Analyze Note) clears all of
+the case's top-level state at once — `soapNote`, `summary`, and `codes` (plus `caseId`
+and `payerType`/`analyzedPayerType`, which are just as case-specific) — via
 `handleReset` in `page.tsx`, not just the textarea; this is deliberate, since a
 half-reset (e.g. clearing the note but leaving a stale summary/codes table on screen)
 would be more confusing than not resetting at all. It's disabled whenever there's
@@ -470,7 +486,7 @@ file, summarized here:
      there to the end of the note is removed, the same way the pre-clinical header
      is removed. Same safe-fallback rule as the header: if no such line is found,
      nothing is dropped, rather than risking truncating a note that ends differently.
-- **v3.3 (current)**: the same repeating per-page banner that motivated
+- **v3.3**: the same repeating per-page banner that motivated
   `STREET_ADDRESS_LINE` above also carries the patient's own name/id/dob on every
   page (`"NAME (id #12345678, dob: 01/02/1980)"`), and a real export had this written
   in a different name order/format on one occurrence than the header's — leaving a
@@ -641,10 +657,16 @@ anything to the coder when they're scanning the spreadsheet later, so the field 
 specifically for the coder's own case/encounter number, typed by hand. Every appended
 row is tagged with this value plus an ISO export timestamp, so rows from different
 notes stay traceable in one sheet (columns: Case ID, Exported At, Code, Description,
-Type, Source, Modifier, Units, Dx Ref).
+Type, Source, Modifier, Units, Dx Ref, Payer Type). "Payer Type" is deliberately the
+*last* column, not grouped next to Case ID, and `appendCodesToExcelFile` rewrites an
+existing file's header row to the current `HEADER_ROW` when (and only when) its first
+cell is our own `"Case ID"` header — so a workbook started before that column existed
+gets the new header while every older row stays aligned under its original columns
+(they just have a blank last cell). Add any future column the same way: at the end,
+never inserted in the middle, or existing coders' running files would misalign.
 
 **Dx Ref IS exported, revising the original "hint only, never in Excel" call** — see
-"Diagnosis pointer hint" above for that original reasoning (the concern was a bare
+"Diagnosis pointer hint" below for that original reasoning (the concern was a bare
 letter like "A" being ambiguous once many different cases' rows sit in one running
 sheet). Revisited on request: every row already carries its own Case ID, so a
 letter only ever needs to be read in the context of its own row's Case ID, not
@@ -1003,6 +1025,10 @@ when the note states the encounter itself was delivered via telehealth/telemedic
 (e.g. `"Place of service: Telehealth"`, "via video visit"), add modifier `95` — framed
 explicitly as reading a statement already in the note, not inferring one, to keep it
 consistent with the bullet's existing "don't guess or invent a modifier" rule.
+**Since superseded in part by payer type** (see "Payer type — Medicare vs. Commercial"
+below): `95` is now only the *Commercial* rule; under Medicare, telehealth is
+signalled by place-of-service instead, so the clause now defers to the payer's
+`TELEHEALTH_RULES` entry rather than always adding `95`.
 
 **Follow-up — the root cause was the anchoring mechanism itself, not just a missing
 `95` example.** Flagged when asked "if any other modifiers are there, shouldn't those
@@ -1157,11 +1183,12 @@ AI-style linking onto manual/Optum-added codes.
 
 **Deliberately a hint, not claim data.** `Procedure.linkedDiagnosisIds` drives a
 read-only display in both `SummaryPanel.tsx` and `CodesTable.tsx` (see below) — it
-is NOT synced into the Excel export or anywhere else a coder might mistake it for
-something already transcribed onto the real form. If this ever needs to feed into
-the Excel export, that's a deliberate scope expansion, not a small tweak — revisit
-the "hint only" framing explicitly before doing it (it was raised and intentionally
-deferred when this reached the Suggested Codes table, not an oversight).
+isn't written back onto any editable field a coder might mistake for something
+already transcribed onto the real form. It originally stayed out of the Excel export
+too; that was later revisited and the resolved letters **are** now exported as a
+"Dx Ref" column — see "Exporting suggested codes to a persistent Excel file" above
+for why the original ambiguity concern no longer held once every row carries its
+own Case ID.
 
 - **Data model**: `Procedure.linkedDiagnosisIds: string[]` (`types.ts`) — a list of
   `Diagnosis.id`s, always present (empty array, never `undefined`/`null`), unlike
@@ -1213,12 +1240,13 @@ deliverable table" than it would be in the full-detail Summary view. Instead:
   (`undefined` when empty, matching the existing `modifier`/`units` optionality
   convention on this type, rather than carrying an always-present empty array the
   way `Procedure.linkedDiagnosisIds` itself does).
-- `computeDiagnosisLetters()` (`CodesTable.tsx`) assigns A-L to whichever `"ICD-10"`
+- `computeDiagnosisLetters()` (`lib/dxReference.ts`, shared with the Excel export)
+  assigns A-L to whichever `"ICD-10"`
   rows are actually present in the live `codes` array, in table order — this
   deliberately includes Manual- and Optum-sourced diagnosis rows too, not just AI
   ones, since all of them would appear on the real claim's Box 21. Recomputed from
   `codes` on every render, so it never drifts from what's on screen.
-- `resolveDxReference()` turns that map into what each row actually shows: a
+- `resolveDxReference()` (also `lib/dxReference.ts`) turns that map into what each row actually shows: a
   diagnosis row shows its own letter; a procedure row shows its
   `linkedDiagnosisIds` resolved through the map (prefixing back to the `ai-${id}`
   row-id scheme `codesFromSummary` uses) and joined with commas — silently
@@ -1235,6 +1263,118 @@ deliverable table" than it would be in the full-detail Summary view. Instead:
   color) on a procedure row — "this points to A, B." A row with nothing to show
   (a Manual/Optum procedure, or an AI procedure with no resolvable link) renders a
   plain "—", not an empty cell, consistent with the Modifier/Units columns.
+
+## Payer type — Medicare vs. Commercial
+
+The same note can need different codes/modifiers depending on who's billed. The two
+payer types the coders actually bill — **Medicare** (traditional Part B,
+fee-for-service) and **Commercial** (private insurers) — are a required, per-case
+choice made before Analyze. Medicare Advantage and Medicaid were deliberately left
+out (not asked for yet); add them as new `PayerType` members with their own
+`PAYER_CONTEXT` (and, if needed, `TELEHEALTH_RULES`) entry when they are, rather
+than folding them into one of these two.
+
+- **Data model**: `PayerType = "Medicare" | "Commercial"` (`types.ts`),
+  `payerTypeSchema` (`schemas.ts`). `AnalyzeRequest.payerType` is required —
+  there's no server-side default, so a forgotten payer can't silently fall back to
+  one payer's rules.
+- **Prompt** (`lib/openai.ts`) — "name the payer, let the model apply its own
+  knowledge, spell out only what it's been seen to get wrong." `SYSTEM_INSTRUCTION`
+  stays payer-neutral; `payerInstruction(payerType)` appends a short block naming
+  the payer (`PAYER_CONTEXT`) and telling the model to apply that payer's
+  conventions (modifiers, Medicare G-codes vs. CPT, NCCI bundling/units) from its
+  own coding knowledge — plus exactly one explicit rule, `TELEHEALTH_RULES`:
+  - Medicare, audio/video → **no `95`**; Medicare professional claims report
+    telehealth via place-of-service (POS 10 = patient at home, POS 02 = elsewhere),
+    which this app doesn't output, so it always goes in a `payerNotes` item (or a
+    note that the coder must confirm where the patient was). Audio-only → `93`,
+    plus a note on Medicare's audio-only conditions (patient at home, couldn't use
+    or declined video). Source: CMS's "Telehealth & Remote Monitoring" booklet,
+    MLN901705 (December 2025), "Professional Billing": POS 02/10 "as of January 1,
+    2024", with `95` listed only for institutional outpatient-therapy claims.
+    Recheck that booklet first if Medicare telehealth ever looks wrong.
+  - Commercial, audio/video → `95`; audio-only → `93`; both with a `payerNotes`
+    reminder that commercial payers differ (some want `GT`; POS 02/10 vs. the
+    in-person POS).
+
+  **How this design was arrived at — don't swing back to either extreme without
+  re-reading this.** v1 spelled out five payer rules by hand (telehealth,
+  `59` vs. `XE`/`XS`/`XP`/`XU`, G-codes, NCCI, units). The user asked whether the
+  model could just be told the payer instead; v2 tried exactly that, and on a
+  video-visit test note the model added `95` for Medicare on every run — an
+  outdated rule (Medicare dropped it for professional claims in 2024), i.e. its
+  knowledge cutoff showing, and it made Medicare and Commercial output identical.
+  v3 (current) keeps v2's generic instruction but pins telehealth explicitly — the
+  one place the model was observed getting a payer convention wrong. Verified on
+  three test notes (video visit ×2 per payer, audio-only, in-office): Medicare
+  video never got `95` and always got a POS 10 note; Commercial video always got
+  `95`; audio-only got `93` for both; the in-office note got no telehealth
+  modifier and empty `payerNotes` for both payers. Following this file's usual
+  rule, add another explicit payer rule only when a real note shows the model
+  getting one wrong — not preemptively. (The `59`-vs-X-modifier, G-code, and
+  NCCI rules from v1 were dropped, not because they were wrong, but because
+  there's no observed failure yet to justify pinning them. v1's Medicare
+  telehealth exception — "still add `95` for a hospital-based practitioner with
+  the patient at home" — *was* wrong: it isn't in the current CMS booklet, so v3
+  doesn't carry it over.)
+
+  The implanted-device `C`-code rule (see "Implanted device supply codes" above)
+  was intentionally **not** made payer-conditional even though `C`-codes are a
+  Medicare OPPS convention — its ground truth (`C1767`) was confirmed by the coder
+  team on a real note, and there's no real commercial-payer example yet showing
+  what to do instead.
+- **`ClinicalSummary.payerNotes: string[]`** — a separate output field from
+  `clarificationsNeeded` on purpose: clarifications are questions for the
+  *provider*; payer notes are things the *coder* sets or confirms on the claim for
+  this payer (POS code, modifier convention, bundled pair). Its prompt definition
+  explicitly excludes general coding observations that would apply to any payer —
+  without that, v2's generic prompt started filling it with remarks like "99214
+  is supported by MDM rather than time." Rendered in
+  `SummaryPanel.tsx` as a teal "`<Payer>` Notes" list (teal, not amber, since they're
+  reminders rather than unresolved gaps), and a "`<Payer>` rules" badge in the
+  panel header shows which payer the summary was generated under.
+- **UI** (`SoapInput.tsx`): a two-option radio-group selector above the action
+  buttons, starting unselected for every case. Analyze stays clickable without
+  one (but renders muted) and shows an inline amber "Select a payer type first"
+  hint on click or ⌘/Ctrl+Enter — the same "explain, don't silently disable"
+  pattern as the Case ID hint in `CodesTable.tsx`.
+- **`payerType` vs. `analyzedPayerType`** (`page.tsx`): the selector's current value
+  and the payer the shown summary/codes were actually generated under are tracked
+  separately. Changing the selector after Analyze doesn't re-run anything or
+  relabel the codes — it shows an amber "generated for X — re-analyze to apply Y"
+  note in `SoapInput.tsx`, and both the summary badge and the Excel export keep
+  using `analyzedPayerType`, so exported rows are always tagged with the payer
+  their codes were actually produced for. Don't collapse these into one piece of
+  state.
+- **Manual/Optum codes aren't payer-checked** — payer rules only reach the model's
+  own analysis. A deterministic, code-side payer check over the live codes table
+  (so manually-added rows are covered too) was discussed as a follow-up but not
+  built.
+- **Verified end-to-end in the running app** (logged in, same video-visit note):
+  Analyze with no payer → the amber hint, no request sent; Medicare → "Medicare
+  rules" badge, a "Medicare Notes" item naming POS 10 and "do not append modifier
+  95", `99213` with no modifier in Suggested Codes; switching the selector to
+  Commercial → the "generated for Medicare — re-analyze" warning, badge unchanged;
+  re-analyze → "Commercial rules" badge, warning gone, `99213` with `Mod: 95` and a
+  Commercial note about `GT`/POS varying; Reset → payer selector back to
+  unselected. The Excel "Payer Type" column was verified separately with a
+  standalone SheetJS script (old 9-column file → header upgraded, old rows still
+  aligned, new row tagged), since the native file picker can't be automated.
+- **Known open issues noticed while building this — not payer-related, not fixed:**
+  - Ordered-but-not-performed services become billable codes. The `procedures`
+    bullet in `SYSTEM_INSTRUCTION` says "performed, administered, or ordered", so a
+    note that merely *orders* labs (e.g. A1c, BMP) gets `83036`/`80048` rows, even
+    though those are billed by the performing lab, not the ordering clinician. The
+    model even contradicted itself once, flagging this in a note while still
+    listing the codes. Fixing it means revisiting that bullet's wording.
+  - E/M level is unstable when time and MDM point to different levels — the same
+    25-minute, moderate-MDM note came back `99213` (time) or `99214` (MDM) on
+    different runs, for either payer.
+  - On an audio-only note under Commercial, the model left `cptHint` blank (unsure
+    between the office E/M family and the audio-only telemedicine codes) but still
+    attached modifier `93` to the blank line. Harmless — `codesFromSummary` skips
+    rows without a code — but the modifier shows on the blank procedure in
+    `SummaryPanel.tsx`.
 
 ## Domain model quirks worth knowing
 
@@ -1265,13 +1405,13 @@ deliverable table" than it would be in the full-detail Summary view. Instead:
   the same "shown in UI if the details are present" pattern as collapsed Negations
   below, so a note with no modifiers/units doesn't grow two dash-filled columns.
   `Procedure.linkedDiagnosisIds` is a related but separate field — see "Diagnosis
-  pointer hint" above — and, unlike `modifier`/`units`, has no `SuggestedCode`/
-  codes-table equivalent at all, since it only ever drives a read-only hint in
-  `SummaryPanel.tsx`.
+  pointer hint" above — which `codesFromSummary` copies onto the AI procedure row as
+  `SuggestedCode.linkedDiagnosisIds` (only when non-empty) to drive the codes table's
+  "Dx Ref" column and the exported "Dx Ref" Excel column.
 - `SuggestedCode.source` is `'AI' | 'Optum' | 'Manual'`. `'AI'` rows come from
   `codesFromSummary`, populated automatically on analyze. `'Optum'` rows come from
   either live Optum feature — the per-field search (`handleOptumCodeSelected`) or the
-  standalone lookup (`handleAddFromOptum`) — see those sections below; there used to
+  standalone lookup (`handleAddFromOptum`) — see those sections above; there used to
   be a third source, the bulk "Get Codes via Optum" button, but it was removed (see
   "API routes" above) since it never got past a `501` stub. `'Manual'` is a
   coder-typed addition (via `AddCodeRow`/`handleAddManual`); there's no default status
@@ -1418,7 +1558,26 @@ workspace."
 
 - `pnpm exec tsc --noEmit` and `pnpm run lint` should both be clean before considering a
   change done.
-- For UI changes, actually exercise the flow (Analyze → edit summary → Generate Codes →
-  add-manual → Export) in a browser rather than relying on types/lint alone — code
+- For UI changes, actually exercise the flow (Import/paste → Clean Note → pick payer type → Analyze →
+  edit summary → add-manual / Search Optum / Look up a code → Export to Excel) in a
+  browser, logged in (`.claude/launch.json` defines the `ai-medical-coding-dev` preview
+  server) rather than relying on types/lint alone — code
   validation/discrepancy-flagging logic and the conditional Modifier/Units columns are
   easy to break silently without seeing real output.
+- **Agents can't log in by themselves.** There's no seeded test account (the only
+  admin's password was generated once by `db:setup-auth`), so ask the user to sign
+  in inside the preview pane, then drive the session they've started. A first login
+  attempt can fail with a `500` and `(ENOTFOUND) tenant/user ... not found` from
+  the Supabase pooler — a transient DB connection error, not an app bug; it
+  succeeds on retry.
+- **Testing a prompt change (`lib/openai.ts`) without the UI**: transpile
+  `src/lib/openai.ts`, `schemas.ts` and `types.ts` to CommonJS with the project's
+  own `typescript` package (`ts.transpileModule`) into a scratch directory, then
+  `require("./openai.js").analyzeWithOpenAI(note, payerType)` from a Node script
+  run with `NODE_PATH=<repo>/node_modules`, reading `OPENAI_API_KEY`/
+  `OPENAI_MODEL` from `.env.local`. This exercises the exact prompt and schema
+  the route uses, against the real model. Each call is a real, billed OpenAI
+  request, and the model isn't deterministic (see "A real ceiling" above), so run
+  each case more than once (2+ runs per variant), and include a control note
+  that *shouldn't* trigger the change (e.g. an in-office visit when testing a
+  telehealth rule).

@@ -1,5 +1,5 @@
 import * as XLSX from "xlsx";
-import type { SuggestedCode } from "./types";
+import type { PayerType, SuggestedCode } from "./types";
 import { computeDiagnosisLetters, resolveDxReference } from "./dxReference";
 
 // Appends Suggested Codes rows to a single persistent local .xlsx file across
@@ -205,6 +205,10 @@ const HEADER_ROW = [
   "Modifier",
   "Units",
   "Dx Ref",
+  // Appended last (not next to Case ID) so files created before this column
+  // existed keep every older row aligned under its original header — see
+  // the header upgrade in appendCodesToExcelFile.
+  "Payer Type",
 ];
 
 async function readExistingRows(
@@ -232,11 +236,20 @@ async function readExistingRows(
 // stay traceable in one running sheet.
 export async function appendCodesToExcelFile(
   caseId: string,
+  payerType: PayerType | null,
   codes: SuggestedCode[]
 ): Promise<void> {
   const handle = await ensureFileHandle();
   const existingRows = await readExistingRows(handle);
   const rows = existingRows.length > 0 ? existingRows : [HEADER_ROW];
+
+  // A file started before a newer column (e.g. "Payer Type") existed still
+  // has the old, shorter header — rewrite it to the current one. Only when
+  // the first row is recognizably our own header, so an unrelated workbook
+  // the coder pointed this at never gets its first row clobbered.
+  if (existingRows.length > 0 && rows[0]?.[0] === HEADER_ROW[0]) {
+    rows[0] = HEADER_ROW;
+  }
 
   // A blank row between each export's batch of rows, so a coder scrolling
   // through a file that's accumulated many cases can see at a glance where
@@ -267,6 +280,7 @@ export async function appendCodesToExcelFile(
       code.modifier ?? "",
       code.units ?? "",
       resolveDxReference(code, diagnosisLetters) ?? "",
+      payerType ?? "",
     ]);
   }
 

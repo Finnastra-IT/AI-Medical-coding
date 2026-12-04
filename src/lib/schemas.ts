@@ -1,7 +1,10 @@
 import { z } from "zod";
 
+export const payerTypeSchema = z.enum(["Medicare", "Commercial"]);
+
 export const analyzeRequestSchema = z.object({
   soapNote: z.string().trim().min(1, "soapNote must not be empty"),
+  payerType: payerTypeSchema,
 });
 
 const diagnosisAttributeSchema = z.object({
@@ -42,6 +45,7 @@ export const clinicalSummarySchema = z.object({
   procedures: z.array(procedureSchema),
   negations: z.array(negationSchema),
   clarificationsNeeded: z.array(z.string()),
+  payerNotes: z.array(z.string()),
 });
 
 export const optumSearchRequestSchema = z.object({

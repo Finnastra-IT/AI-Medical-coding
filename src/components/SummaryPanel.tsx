@@ -6,6 +6,7 @@ import type {
   CodeType,
   Diagnosis,
   OptumCodeType,
+  PayerType,
   Procedure,
 } from "@/lib/types";
 import EmptyState from "./EmptyState";
@@ -29,12 +30,15 @@ interface DiagnosisPointer {
 
 interface SummaryPanelProps {
   summary: ClinicalSummary | null;
+  /** The payer type this summary was generated under. */
+  payerType: PayerType | null;
   onChange: (summary: ClinicalSummary) => void;
   onOptumCodeSelected: (selection: OptumCodeSelection) => void;
 }
 
 export default function SummaryPanel({
   summary,
+  payerType,
   onChange,
   onOptumCodeSelected,
 }: SummaryPanelProps) {
@@ -67,6 +71,11 @@ export default function SummaryPanel({
         <h2 className="text-sm font-semibold text-slate-900">
           Clinical Summary
         </h2>
+        {summary && payerType && (
+          <span className="rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-700">
+            {payerType} rules
+          </span>
+        )}
       </div>
 
       {!summary && (
@@ -171,6 +180,28 @@ export default function SummaryPanel({
                 <p className="text-xs text-slate-400">No procedures found.</p>
               )}
             </div>
+          </FieldGroup>
+
+          <FieldGroup
+            label={`${payerType ?? "Payer"} Notes${summary.payerNotes.length > 0 ? ` (${summary.payerNotes.length})` : ""}`}
+          >
+            {summary.payerNotes.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                No {payerType ? `${payerType}-specific` : "payer-specific"}{" "}
+                billing notes.
+              </p>
+            ) : (
+              <ul className="flex flex-col gap-2 rounded-lg border border-teal-200 bg-teal-50 p-1.5">
+                {summary.payerNotes.map((note, index) => (
+                  <li
+                    key={index}
+                    className="rounded-md bg-white/70 px-2.5 py-2 text-sm leading-relaxed text-teal-900"
+                  >
+                    <p className="whitespace-pre-wrap break-words">{note}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
           </FieldGroup>
 
           <FieldGroup

@@ -9,7 +9,12 @@ import CodesTable from "@/components/CodesTable";
 import { analyzeNote, getErrorMessage } from "@/lib/api";
 import { appendCodesToExcelFile, isExcelExportSupported } from "@/lib/excelExport";
 import { useCurrentUser } from "@/lib/userContext";
-import type { ClinicalSummary, CodeType, SuggestedCode } from "@/lib/types";
+import type {
+  ClinicalSummary,
+  CodeType,
+  PayerType,
+  SuggestedCode,
+} from "@/lib/types";
 
 let manualCodeCounter = 0;
 let optumCodeCounter = 0;
@@ -51,6 +56,14 @@ export default function Home() {
   const [codes, setCodes] = useState<SuggestedCode[]>([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [caseId, setCaseId] = useState("");
+  // The payer type currently selected for this case, and the one the shown
+  // summary/codes were actually generated under — kept separately so
+  // switching the selector after Analyze can warn that the codes are stale
+  // rather than silently relabeling them. See AGENTS.md "Payer type".
+  const [payerType, setPayerType] = useState<PayerType | null>(null);
+  const [analyzedPayerType, setAnalyzedPayerType] = useState<PayerType | null>(
+    null
+  );
 
   const currentStep = useMemo<1 | 2 | 3>(() => {
     if (codes.length > 0) return 3;
@@ -59,11 +72,13 @@ export default function Home() {
   }, [summary, codes]);
 
   async function handleAnalyze() {
+    if (!payerType) return;
     setIsAnalyzing(true);
     try {
-      const result = await analyzeNote(soapNote);
+      const result = await analyzeNote(soapNote, payerType);
       setSummary(result);
       setCodes(codesFromSummary(result));
+      setAnalyzedPayerType(payerType);
     } catch (err) {
       toast.error(
         getErrorMessage(err, "Failed to analyze note. Please try again.")
@@ -132,6 +147,8 @@ export default function Home() {
     setSummary(null);
     setCodes([]);
     setCaseId("");
+    setPayerType(null);
+    setAnalyzedPayerType(null);
   }
 
   async function handleExportExcel() {
@@ -142,7 +159,7 @@ export default function Home() {
       return;
     }
     try {
-      await appendCodesToExcelFile(caseId.trim(), codes);
+      await appendCodesToExcelFile(caseId.trim(), analyzedPayerType, codes);
       toast.success(
         `Added ${codes.length} code${codes.length === 1 ? "" : "s"} to the Excel file`
       );
@@ -171,11 +188,15 @@ export default function Home() {
               onChange={setSoapNote}
               onAnalyze={handleAnalyze}
               onReset={handleReset}
+              payerType={payerType}
+              onPayerTypeChange={setPayerType}
+              analyzedPayerType={summary ? analyzedPayerType : null}
               canReset={
                 soapNote.trim().length > 0 ||
                 summary !== null ||
                 codes.length > 0 ||
-                caseId.trim().length > 0
+                caseId.trim().length > 0 ||
+                payerType !== null
               }
               isAnalyzing={isAnalyzing}
             />
@@ -190,6 +211,7 @@ export default function Home() {
             ) : (
               <SummaryPanel
                 summary={summary}
+                payerType={analyzedPayerType}
                 onChange={setSummary}
                 onOptumCodeSelected={handleOptumCodeSelected}
               />

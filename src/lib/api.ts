@@ -9,11 +9,15 @@ import type {
   OptumCodeType,
   OptumSearchNode,
   OptumSearchRequest,
+  PayerType,
   UpdateUserRequest,
 } from "./types";
 
-export async function analyzeNote(soapNote: string): Promise<ClinicalSummary> {
-  const payload: AnalyzeRequest = { soapNote };
+export async function analyzeNote(
+  soapNote: string,
+  payerType: PayerType
+): Promise<ClinicalSummary> {
+  const payload: AnalyzeRequest = { soapNote, payerType };
   const { data } = await axios.post<ClinicalSummary>("/api/analyze", payload);
   return data;
 }

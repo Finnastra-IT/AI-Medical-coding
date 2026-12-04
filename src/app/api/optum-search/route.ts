@@ -4,10 +4,10 @@ import { searchOptumCodes } from "@/lib/optum";
 import { getSessionUser } from "@/lib/auth";
 
 // Live, real Optum RealTime eContent term search — used for the per-field
-// "Search Optum" option on a blank ICD-10/CPT/HCPCS code. Distinct from
-// POST /api/generate-codes, which is a different (still "coming soon")
-// feature — see AGENTS.md. Requires a valid session, same as every other
-// route — see "Authentication & admin user management" there.
+// "Search Optum" option on a blank ICD-10/CPT/HCPCS code and the standalone
+// "Look up a code" tool in the Suggested Codes table — see AGENTS.md.
+// Requires a valid session, same as every other route — see
+// "Authentication & admin user management" there.
 
 export async function POST(request: Request) {
   const user = await getSessionUser();

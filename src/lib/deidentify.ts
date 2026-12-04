@@ -59,7 +59,7 @@
 //      note is removed, the same way the pre-clinical header is removed,
 //      rather than trying to teach NAME_PATTERN to also recognize provider
 //      names safely in body text.
-// - v3.3 (current): the same repeating per-page banner that motivated
+// - v3.3: the same repeating per-page banner that motivated
 //   STREET_ADDRESS_LINE above also carries the patient's own name/id/dob
 //   ("NAME (id #12345678, dob: 01/02/1980)") on every page — and a surname
 //   written in a form NAME_PATTERN's tokenizer didn't fully capture on one
@@ -72,7 +72,7 @@
 //   whatever name precedes it, wherever it recurs. This is a deliberate
 //   product choice (see history above): remove the banner entirely rather
 //   than depend on correctly redacting a name inside it every time.
-// - v4 (current) fixed a much bigger problem than any single missed identifier:
+// - v4 fixed a much bigger problem than any single missed identifier:
 //   on a real ~12,500-word visit summary, Clean Note collapsed it to ~2,500
 //   words, silently deleting Vitals, Allergies, Medications, Vaccines,
 //   Problems, Family History, Social History, Surgical History, GYN History,
