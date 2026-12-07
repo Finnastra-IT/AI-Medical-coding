@@ -335,6 +335,44 @@ when the note states the encounter itself was delivered via telehealth:
   modifier "93", with the same "confirm this payer's policy" payerNotes item.`,
 };
 
+// General billing principles, stated without naming codes so they keep
+// working as code sets change and cover drugs/services we haven't seen yet.
+// Added after a real esketamine (Spravato) note where the model listed an E/M
+// and a psychotherapy add-on next to Medicare's all-in-one G-code, and missed
+// prolonged service and the drug-waste modifier for a commercial payer. The
+// one named exception (Spravato time) is a coder-team convention no general
+// principle produced. See AGENTS.md
+// "Payer type" → "Bundled services, drugs and time".
+const BILLING_PRINCIPLES = `BUNDLED SERVICES, DRUGS AND TIME (these override your own general habits, and
+the "always include an E/M entry" instruction above where they conflict):
+- All-in-one codes: if THIS payer has a single code that already covers the
+  whole service documented — e.g. the visit, the drug and the post-dose
+  monitoring together — report only that code. Do not also list what it already
+  includes: no separate E/M, prolonged-service, drug, administration or
+  monitoring codes, and no add-on code that requires a separately billed E/M.
+  Use such a code only when this payer actually uses it; if it doesn't, code
+  the parts separately as below.
+- Drugs: bill a drug code only when the practice supplied the drug ("buy and
+  bill"). Treat it as practice-supplied unless the note says it came from a
+  specialty pharmacy or the patient, and add a "payerNotes" item asking the
+  coder to confirm. Use the drug's current code — never a code that has been
+  deleted or replaced. Set "units" from the code's own billing unit (e.g. a
+  per-1 mg code for a 56 mg dose → 56). For a single-dose drug, add the
+  drug-waste modifier: "JZ" when none was discarded, "JW" when the note
+  documents waste.
+- Time: an office E/M level may be chosen by medical decision-making OR by the
+  total time documented for the date of the encounter — use whichever the
+  documentation supports at the higher level. Exception — supervised in-office
+  esketamine (Spravato) visits billed as separate parts (no all-in-one code):
+  count the whole documented total time for the day, including the post-dose
+  observation, toward the E/M level and prolonged service. When the level is
+  chosen by total time and that time goes past the highest level's time, add
+  this payer's prolonged-service code with one unit per full 15 minutes beyond
+  it, and state the minutes used in the E/M "description". Never count the
+  same minutes twice: if those minutes include psychotherapy, do not also add a
+  psychotherapy add-on code. If the note documents more than one total time,
+  say in a "payerNotes" item which one you used.`;
+
 function payerInstruction(payerType: PayerType): string {
   return `PAYER — this claim is for ${PAYER_CONTEXT[payerType]}. Apply this payer
 type's current coding and billing conventions from your own coding knowledge
@@ -344,7 +382,9 @@ still applies; the same "only when the note clearly supports it, never guess"
 standard holds. Put anything the coder needs to set or confirm on the claim
 for this payer in "payerNotes".
 
-${TELEHEALTH_RULES[payerType]}`;
+${TELEHEALTH_RULES[payerType]}
+
+${BILLING_PRINCIPLES}`;
 }
 
 export async function analyzeWithOpenAI(

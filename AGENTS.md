@@ -165,6 +165,24 @@ above):
   `openai/helpers/zod`) for strict structured JSON output — the SDK validates against
   the schema and returns `response.output_parsed` already typed, so there's no manual
   `JSON.parse`/`safeParse` step here. On failure it returns `502` with a message.
+
+  **Model in use: `gpt-6.2-sol`** (set via `OPENAI_MODEL` in `.env.local` — and it
+  must also be set in the Vercel project's env vars, or production silently falls
+  back to `DEFAULT_MODEL`, the much smaller `gpt-5.4-mini`). Switched from
+  `gpt-5.6-sol` in Dec 2026 after a side-by-side run (5 test notes × 2–3 runs per
+  model, both payers): 6.2 gave the same codes on the sacral, injection and
+  telehealth notes; picked a stable E/M level where 5.6 flipped between 99213 and
+  99214; left an ambiguous device's generator code blank instead of guessing; used
+  `XU` consistently for Medicare and added JW/JZ single-dose-drug notes. Measured
+  cost per note was ~$0.019 vs. ~$0.046–$0.064 (6.2 is $2/$10 per 1M tokens vs. 5.6's
+  $4–5/$20–30, and wrote fewer reasoning tokens), but latency roughly doubled
+  (~13s → ~29s average, up to ~48s). The slowness is per-token, not more reasoning
+  (6.2 used about a third of 5.6's reasoning tokens), so lowering `reasoning.effort`
+  isn't expected to help much. A newer model's later knowledge cutoff (June 2026 vs.
+  Feb 2026) reduces but cannot eliminate stale/deleted codes — every model lags the
+  code sets; validating codes against Optum would be the real fix. When switching
+  models again, re-run the regression notes with the harness under "Verifying
+  changes" on both the old and new model first.
 - `POST /api/optum-search` → **live, always**. Body `{ term, codeType }` (validated by
   `optumSearchRequestSchema`), calls `searchOptumCodes` in `src/lib/optum.ts`, returns
   `{ results: OptumSearchNode[] }` or `{ error }` with `502`. This is the per-field
@@ -938,9 +956,9 @@ needs revisiting:
   provider rather than have it resolved silently.
 
 **A real ceiling worth knowing before chasing more consistency here**: `OPENAI_MODEL`
-(currently `gpt-5.6-sol` in `.env.local`, a reasoning-tier model) rejects both
-`temperature` and `top_p` outright (confirmed with a direct test call — both return a
-`400 Unsupported parameter` error), and the Responses API doesn't expose a `seed`
+(currently `gpt-6.2-sol` in `.env.local`, a reasoning-tier model) rejects both
+`temperature` and `top_p` outright (confirmed with a direct test call on both
+`gpt-5.6-sol` and `gpt-6.2-sol` — both return a `400 Unsupported parameter` error), and the Responses API doesn't expose a `seed`
 parameter at all. So there is no supported way to force full determinism via the API.
 This conflict-resolution priority narrows how often the model lands on the wrong side
 of a genuine contradiction, and reliably ensures the contradiction itself always gets
@@ -1330,7 +1348,8 @@ than folding them into one of these two.
   stays payer-neutral; `payerInstruction(payerType)` appends a short block naming
   the payer (`PAYER_CONTEXT`) and telling the model to apply that payer's
   conventions (modifiers, Medicare G-codes vs. CPT, NCCI bundling/units) from its
-  own coding knowledge — plus exactly one explicit rule, `TELEHEALTH_RULES`:
+  own coding knowledge — plus `TELEHEALTH_RULES` (below) and the payer-neutral
+  `BILLING_PRINCIPLES` (see "Bundled services, drugs and time" further down):
   - Medicare, audio/video → **no `95`**; Medicare professional claims report
     telehealth via place-of-service (POS 10 = patient at home, POS 02 = elsewhere),
     which this app doesn't output, so it always goes in a `payerNotes` item (or a
@@ -1370,6 +1389,49 @@ than folding them into one of these two.
   Medicare OPPS convention — its ground truth (`C1767`) was confirmed by the coder
   team on a real note, and there's no real commercial-payer example yet showing
   what to do instead.
+- **Bundled services, drugs and time (`BILLING_PRINCIPLES`) — principles, not
+  codes.** Added after the coder team (Jenny) reviewed a real in-office Spravato
+  note (supervised nasal esketamine, 2-hour observation, practice-supplied drug,
+  POS 11). She reported Medicare getting "the G code plus a CPT" and Commercial
+  getting a deleted S-code. Expected codes: Medicare `G2082` only; Commercial
+  `J0013 ×56-JZ`, `99215`, `99417 ×6`. Before any fix (2 runs per payer):
+  Medicare `G2082` + `99213`/`99214-25` + `90833` (the "always add an E/M entry"
+  instruction in `SYSTEM_INSTRUCTION` won over the G-code that already includes
+  the visit); Commercial `99214-25` + `90833` + `J0013 ×56`, no `JZ`, no `99417`.
+
+  Three versions were tried:
+  1. **Named codes** (`G2082`/`G2083`, `J0013`, `99215`, `99417`, `JZ`, "never
+     `S0013`"): matched Jenny except `99417` units. Dropped at the user's request
+     because named codes go stale when code sets change and only cover drugs
+     someone wrote down.
+  2. **Principles only, no codes**: all-in-one payer codes replace their parts
+     (no E/M, drug, monitoring or E/M-dependent add-on next to them); bill a drug
+     only if the practice supplied it, with its current code, units from its
+     billing unit and `JZ`/`JW`; prolonged service per 15 min past the top
+     level's time; never count the same minutes twice (no psychotherapy add-on
+     when the time includes it); E/M by MDM or time, whichever is higher.
+     Medicare passed (`G2082` only, 3/3 runs) and Commercial got
+     `J0013-JZ ×56`, but the model refused to count the observation and
+     psychotherapy minutes toward E/M time (correct under strict AMA time rules),
+     so it stayed `99214` + `90833` with no `99417`.
+  3. **Current: version 2 plus one named exception** — for Spravato visits coded
+     as separate parts, count the whole documented day's time, including the
+     post-dose observation, toward the E/M and prolonged service. Still names no
+     codes. This is the coder team's convention, which no general principle
+     produced. Result (2 runs + a copy without the note's own "J0013" addendum):
+     Medicare `G2082` only every run; Commercial `99215`, `99417 ×8`,
+     `J0013-JZ ×56`, no `90833`, no S-code. Controls (injection/flu-shot visit,
+     video psych visit with `90833`, both payers) unchanged apart from the known
+     E/M-level and `59`/`XU` run-to-run variance.
+
+  **Open:** the model counts `99417` from the note's 168-minute total (×8); Jenny's
+  ×6 matches 130–144 minutes — the 136-minute monitoring time, or 168 minus the
+  29 psychotherapy minutes. Not confirmed yet, so the model only reports which
+  total it used in `payerNotes`. The no-psychotherapy-add-on result also comes
+  from Jenny's expected codes; revisit if the coders bill it on other Spravato
+  notes. Because the rule names no codes, a new or replaced code (e.g. a future
+  esketamine G- or J-code) comes from the model's own knowledge, which lags code
+  sets — re-run this note when the model or the code year changes.
 - **`ClinicalSummary.payerNotes: string[]`** — a separate output field from
   `clarificationsNeeded` on purpose: clarifications are questions for the
   *provider*; payer notes are things the *coder* sets or confirms on the claim for
