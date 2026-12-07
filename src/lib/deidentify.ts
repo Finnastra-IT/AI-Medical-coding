@@ -97,7 +97,7 @@
 //   by filtering the whole-line-drop shapes (address/NPI/fax/phone/section-
 //   title/prescription-eligibility) out of headerLines *before* running
 //   collectIdentifiers on it, so NAME_PATTERN never sees that text at all.
-// - v4.1 (current): verifying v4 against another real note ("(703) 922-0264"
+// - v4.1: verifying v4 against another real note ("(703) 922-0264"
 //   sitting on its own line right under Chief Complaint) surfaced a
 //   pre-existing, unrelated bug: PHONE_PATTERN's shared leading `\b` was
 //   placed before an alternation whose first branch starts with "(" — but
@@ -115,9 +115,64 @@
 //   line with other real content around the phone number detected it but
 //   then silently failed to redact it. Fixed with `toBoundaryPattern`, which
 //   only adds `\b` at an edge whose own character is a word character.
+// - v5 (current): a real behavioral-health (Spravato) note — "Patient :
+//   NAME Date of Birth : Aug 30, 2002 Provider Visit Type : ... Date of
+//   Visit : PAT0718 : 24 / F : Nov 02, 2026" banner repeated on every page,
+//   often glued mid-sentence to clinical text — came back EMPTY when the
+//   note was one long line, and badly corrupted otherwise. Three causes:
+//   1. LABELED_LINE captured everything after "Patient :" to the end of the
+//      line as the patient's *name*. The whole line then counted as "only
+//      identifying values" and was dropped (the entire note, on a one-line
+//      paste), and addNameValue split that "name" into tokens — "of",
+//      "Visit", "Nov", "24", ... — which the broadcast then replaced
+//      everywhere ("History [PATIENT] Present Illness"). Fixed by bounding
+//      label values (boundLabelValue: cut at the next known field label,
+//      reject a "name" longer than a name or containing digits) and never
+//      tokenizing common words/numbers (NOT_NAME_TOKENS).
+//   2. This banner shape matched no specific detector (month-name DOB,
+//      alphanumeric record id, no "(id #..., dob: ...)" signature). Fixed
+//      with DEMOGRAPHIC_BANNER, removed as a SPAN of text — not a whole
+//      line — before anything else runs, so clinical text glued to it
+//      survives; its name/DOB/record id are broadcast like header ones.
+//   3. CHART_CONTENT_MARKER didn't know "Chief Complaints" (plural) or the
+//      psychiatric section names, so the chief complaint was always dropped
+//      as "header" — and when the HPI heading wasn't at a line start, the
+//      first recognized heading was ASSESSMENT and HPI/ROS/meds/MSE went
+//      with it. Fixed by adding those headings AND a size guard
+//      (shouldDropHeader): a "header" too big to plausibly be a
+//      demographic banner is cleaned line by line instead of dropped
+//      wholesale. Callers also get `removedPercent`, so the UI can warn
+//      when Clean Note removed a large share of a note — the over-deletion
+//      failure mode behind v4 and v5 is now visible instead of silent.
 
 const CHART_CONTENT_MARKER =
-  /^\s*(subjective|objective|assessment|plan|chief complaint|history of present illness|hpi|reason for visit|review of systems|ros|physical exam|vitals|measurements|allergies|medications|vaccines|problems|family history|social history|surgical (?:&|and) procedure history|past medical history|gyn history|obstetric history|screening)\b|^\s*[soap]\s*[:\-]/i;
+  /^\s*(subjective|objective|assessment|plan|chief complaints?|history of present illness|hpi|reason for visit|review of systems|ros|psychiatric review of symptoms|mental status exam(?:ination)?|interval history|physical exam|vitals|measurements|allergies|medications|vaccines|problems|family history|social history|surgical (?:&|and) procedure history|past medical history|gyn history|obstetric history|screening)\b|^\s*[soap]\s*[:\-]/i;
+
+// The pre-clinical "header" is dropped wholesale only when it's small enough
+// to plausibly be a letterhead/demographic/insurance block. Anything larger
+// almost certainly means the real first section heading wasn't recognized
+// (see v4 and v5 above), so it's cleaned line by line instead.
+const MAX_HEADER_DROP_CHARS = 1000;
+const MAX_HEADER_DROP_FRACTION = 0.15;
+
+// Dates as they appear in EHR banners: "01/02/1980" or "Aug 30, 2002".
+const NUMERIC_DATE = String.raw`\d{1,2}\/\d{1,2}\/\d{2,4}`;
+const MONTH_NAME_DATE = String.raw`(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s*\d{4}`;
+const ANY_DATE = `(?:${NUMERIC_DATE}|${MONTH_NAME_DATE})`;
+
+// A demographic banner of the shape "Patient : NAME Date of Birth : DATE
+// [Provider ... Date of Visit : ID : AGE / SEX : DATE]" — repeated on every
+// page of some EHR exports and often glued to the clinical text around it
+// (see v5 above). Removed as a span, wherever it occurs, before the per-line
+// pass. "(?:Date\s+)?of\s+Birth" rather than "Date of Birth" because a real
+// export garbled one occurrence into "NAMEate of Birth".
+const DEMOGRAPHIC_BANNER = new RegExp(
+  String.raw`\bPatient\s*:\s*([^:]{1,60}?)\s*(?:\bDate\s+)?of\s+Birth\s*:\s*(${ANY_DATE})` +
+    String.raw`(?:[\s\S]{0,300}?\bDate\s+of\s+Visit\b[\s\S]{0,80}?${ANY_DATE})?`,
+  "gi"
+);
+// Record ids inside a matched banner ("PAT0718").
+const BANNER_RECORD_ID = /\b[A-Z]{2,}\d{3,}\b/g;
 
 // Whole-line drops, checked independently of position — these shapes only
 // ever appear in administrative/contact content in practice, never in
@@ -213,9 +268,11 @@ const NAME_PATTERN =
 // match is either replaced in place on its own line, or the whole line is
 // dropped if nothing substantial is left once it's removed (see
 // lineHasSubstantialContent).
-const DOB_PATTERN =
-  /\b(?:dob|date of birth)\s*[:#]?\s*(\d{1,2}\/\d{1,2}\/\d{2,4})/gi;
-const ID_PATTERN = /\b(?:id\s*#|mrn\s*#?)\s*:?\s*(\d{4,})/gi;
+const DOB_PATTERN = new RegExp(
+  String.raw`\b(?:dob|date of birth)\s*[:#]?\s*(${ANY_DATE})`,
+  "gi"
+);
+const ID_PATTERN = /\b(?:id\s*#|mrn\s*#?|record\s*id)\s*:?\s*([A-Z]{0,4}\d{4,})/gi;
 const SSN_PATTERN = /\b\d{3}-\d{2}-\d{4}\b/g;
 // Two alternatives with separate leading anchors, not one shared leading \b:
 // \b can never match immediately before "(" when it's preceded by whitespace
@@ -259,7 +316,34 @@ const BOILERPLATE_WORDS = new Set([
   "appt",
   "date",
   "time",
+  "birth",
+  "visit",
+  "type",
+  "record",
+  "age",
+  "gender",
+  "sex",
 ]);
+
+// Never broadcast as a standalone name token, even if it turns up inside a
+// value labeled as a name — see v5 above ("of" from a mis-captured banner
+// was replaced in every "History of Present Illness").
+const NOT_NAME_TOKENS = new Set([
+  "of", "the", "and", "for", "with", "to", "in", "on", "at", "by",
+  "date", "birth", "dob", "visit", "type", "provider", "record", "id", "age",
+  "gender", "sex", "dr", "mr", "mrs", "ms", "md", "patient", "name",
+]);
+
+// A field label that can follow a value on the same banner line — a
+// labeled value is cut here, so "Patient: Jane Roe DOB: ..." yields
+// "Jane Roe", not the rest of the line (see v5 above).
+const NEXT_FIELD_LABEL =
+  /\s+(?:date of birth|d\.?o\.?b\b|date of visit|date of service|provider|visit type|record id|mrn|medical record|age\b|gender|sex\b|address|phone|ssn|insurance|policy|member id|account)/i;
+// A name is a few words with no digits; any other PHI value (address,
+// policy number, ...) is still short. Longer means the label rule captured
+// clinical text, not an identifier.
+const MAX_NAME_WORDS = 5;
+const MAX_LABEL_VALUE_CHARS = 120;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -277,6 +361,71 @@ function toBoundaryPattern(value: string): string {
   const leading = /\w/.test(value[0]) ? "\\b" : "";
   const trailing = /\w/.test(value[value.length - 1]) ? "\\b" : "";
   return `${leading}${escaped}${trailing}`;
+}
+
+// Turns a raw "Label: value" capture (everything to the end of the line)
+// into the actual identifying value, or null if it can't be one.
+function boundLabelValue(label: string, rawValue: string): string | null {
+  const cut = rawValue.search(NEXT_FIELD_LABEL);
+  const value = (cut > 0 ? rawValue.slice(0, cut) : rawValue).trim();
+  if (!value) return null;
+  if (NAME_VALUE_LABELS.has(label)) {
+    const words = value.split(/\s+/);
+    if (words.length > MAX_NAME_WORDS || /\d/.test(value)) return null;
+    return value;
+  }
+  return value.length > MAX_LABEL_VALUE_CHARS ? null : value;
+}
+
+function isPhiLabel(label: string): boolean {
+  return (
+    EXACT_PHI_LABELS.has(label) ||
+    PHI_LABEL_KEYWORDS.some((keyword) => label.includes(keyword))
+  );
+}
+
+function addIdentifier(identifiers: Set<string>, value: string): void {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2) identifiers.add(trimmed);
+}
+
+function addNameIdentifier(identifiers: Set<string>, value: string): void {
+  addIdentifier(identifiers, value);
+  for (const rawToken of value.split(/\s+/)) {
+    // Strip trailing punctuation ("MARF," -> "MARF") — a token ending in a
+    // non-word character otherwise can't satisfy a trailing \b boundary
+    // when followed by whitespace/punctuation, making it a silent no-op.
+    const token = rawToken.replace(/[,.;:]+$/, "");
+    if (
+      token.length >= 2 &&
+      !/\d/.test(token) &&
+      !NOT_NAME_TOKENS.has(token.toLowerCase())
+    ) {
+      identifiers.add(token);
+    }
+  }
+}
+
+// Removes every DEMOGRAPHIC_BANNER span from the text (see v5 above),
+// returning the identifiers found inside them so they can be broadcast
+// across the rest of the note like the header's.
+function stripDemographicBanners(text: string): {
+  text: string;
+  identifiers: Set<string>;
+  removed: number;
+} {
+  const identifiers = new Set<string>();
+  let removed = 0;
+  const stripped = text.replace(DEMOGRAPHIC_BANNER, (match, name, dob) => {
+    removed += 1;
+    addNameIdentifier(identifiers, String(name).replace(/\s+/g, " "));
+    addIdentifier(identifiers, String(dob));
+    for (const id of match.match(BANNER_RECORD_ID) ?? []) {
+      addIdentifier(identifiers, id);
+    }
+    return " ";
+  });
+  return { text: stripped, identifiers, removed };
 }
 
 function collectMatches(
@@ -306,27 +455,23 @@ function lineHasSubstantialContent(residual: string): boolean {
 // result can be stored and compared against the rest of the note, catching
 // a repeat mention that no per-line detector would recognize on its own
 // (e.g. a bare MRN number with no "id#"/"mrn" keyword next to it).
-function collectIdentifiers(scopeLines: string[]): Set<string> {
+//
+// `includeNameShapes` runs NAME_PATTERN ("SURNAME, First") too. Only safe on
+// a header that's actually being dropped — on a header kept by the size
+// guard (likely real clinical text), it would false-positive on terms like
+// "COPD, Exacerbation", so only labeled/format-based values are taken there.
+function collectIdentifiers(
+  scopeLines: string[],
+  includeNameShapes = true
+): Set<string> {
   const identifiers = new Set<string>();
-
-  const addValue = (value: string) => {
-    const trimmed = value.trim();
-    if (trimmed.length >= 2) identifiers.add(trimmed);
-  };
-
-  const addNameValue = (value: string) => {
-    addValue(value);
-    for (const rawToken of value.split(/\s+/)) {
-      // Strip trailing punctuation ("MARF," -> "MARF") — a token ending in a
-      // non-word character otherwise can't satisfy a trailing \b boundary
-      // when followed by whitespace/punctuation, making it a silent no-op.
-      const token = rawToken.replace(/[,.;:]+$/, "");
-      if (token.length >= 2) identifiers.add(token);
-    }
-  };
+  const addValue = (value: string) => addIdentifier(identifiers, value);
+  const addNameValue = (value: string) => addNameIdentifier(identifiers, value);
 
   for (const line of scopeLines) {
-    for (const match of line.matchAll(NAME_PATTERN)) addNameValue(match[0]);
+    if (includeNameShapes) {
+      for (const match of line.matchAll(NAME_PATTERN)) addNameValue(match[0]);
+    }
     for (const value of collectMatches(line, DOB_PATTERN, 1)) addValue(value);
     for (const value of collectMatches(line, ID_PATTERN, 1)) addValue(value);
     for (const value of collectMatches(line, SSN_PATTERN, 0)) addValue(value);
@@ -336,15 +481,14 @@ function collectIdentifiers(scopeLines: string[]): Set<string> {
     const labeled = line.match(LABELED_LINE);
     if (!labeled) continue;
     const label = labeled[1].trim().toLowerCase();
-    const isPhiLabel =
-      EXACT_PHI_LABELS.has(label) ||
-      PHI_LABEL_KEYWORDS.some((keyword) => label.includes(keyword));
-    if (!isPhiLabel) continue;
+    if (!isPhiLabel(label)) continue;
+    const value = boundLabelValue(label, labeled[2]);
+    if (!value) continue;
 
     if (NAME_VALUE_LABELS.has(label)) {
-      addNameValue(labeled[2]);
+      addNameValue(value);
     } else {
-      addValue(labeled[2]);
+      addValue(value);
     }
   }
 
@@ -357,10 +501,28 @@ export interface DeidentifyResult {
   identifiersFound: number;
   /** Number of occurrences of those values replaced/removed across the note. */
   mentionsRedacted: number;
+  /**
+   * Share of the note's characters removed, 0-100. A high value usually
+   * means content was dropped by mistake — the UI warns on it (see v5).
+   */
+  removedPercent: number;
+}
+
+// Drop the pre-clinical header wholesale only if it's small enough to be a
+// letterhead/demographic block — see MAX_HEADER_DROP_CHARS.
+function shouldDropHeader(headerLines: string[], totalChars: number): boolean {
+  const headerChars = headerLines.join("\n").trim().length;
+  return (
+    headerChars <= MAX_HEADER_DROP_CHARS ||
+    headerChars <= totalChars * MAX_HEADER_DROP_FRACTION
+  );
 }
 
 export function deidentifySoapNote(rawText: string): DeidentifyResult {
-  const lines = rawText.split(/\r?\n/);
+  // Demographic banners first, as spans — they can sit anywhere, including
+  // glued mid-sentence to clinical text (see v5 above).
+  const banners = stripDemographicBanners(rawText);
+  const lines = banners.text.split(/\r?\n/);
 
   // Where does genuine chart documentation start? If found, everything
   // before it is a scheduling/demographic header with zero coding value —
@@ -374,10 +536,11 @@ export function deidentifySoapNote(rawText: string): DeidentifyResult {
   const clinicalStartLine = lines.findIndex((line) =>
     CHART_CONTENT_MARKER.test(line)
   );
-  const headerLines =
+  const candidateHeader =
     clinicalStartLine === -1 ? [] : lines.slice(0, clinicalStartLine);
-  const restLines =
-    clinicalStartLine === -1 ? lines : lines.slice(clinicalStartLine);
+  const dropHeader = shouldDropHeader(candidateHeader, banners.text.length);
+  const headerLines = dropHeader ? candidateHeader : [];
+  const restLines = dropHeader ? lines.slice(headerLines.length) : lines;
 
   // Strip known administrative/letterhead shapes out of the header BEFORE
   // extracting identifiers from it — otherwise NAME_PATTERN's "ALLCAPS,
@@ -385,7 +548,7 @@ export function deidentifySoapNote(rawText: string): DeidentifyResult {
   // own address line (the v2 "VA" bug resurfacing here, see the v4 history
   // note above), and v3.1's broadcast then replaces that false match
   // everywhere, corrupting unrelated clinical text.
-  const headerLinesForIdentifiers = headerLines.filter(
+  const headerLinesForIdentifiers = candidateHeader.filter(
     (line) =>
       !STREET_ADDRESS_LINE.test(line) &&
       !NPI_LINE.test(line) &&
@@ -402,7 +565,13 @@ export function deidentifySoapNote(rawText: string): DeidentifyResult {
   // below would recognize on its own (e.g. a bare MRN number with no
   // "id#"/"mrn" keyword next to it the second time). Nothing else from the
   // header is kept.
-  const confirmedIdentifiers = collectIdentifiers(headerLinesForIdentifiers);
+  const confirmedIdentifiers = collectIdentifiers(
+    headerLinesForIdentifiers,
+    dropHeader
+  );
+  for (const identifier of banners.identifiers) {
+    confirmedIdentifiers.add(identifier);
+  }
 
   // A closing administrative block (follow-up scheduling, sign-off
   // attestation) sometimes trails the clinical content — see FOOTER_MARKER's
@@ -419,7 +588,8 @@ export function deidentifySoapNote(rawText: string): DeidentifyResult {
 
   let identifiersFound = confirmedIdentifiers.size;
   // one "mention" per dropped header/footer line
-  let mentionsRedacted = headerLines.length + footerLines.length;
+  let mentionsRedacted =
+    banners.removed + headerLines.length + footerLines.length;
 
   const keptLines: string[] = [];
 
@@ -453,16 +623,12 @@ export function deidentifySoapNote(rawText: string): DeidentifyResult {
     for (const value of collectMatches(line, EMAIL_PATTERN, 0)) lineValues.add(value);
 
     const labeled = line.match(LABELED_LINE);
-    let labelValue: string | null = null;
     if (labeled) {
       const label = labeled[1].trim().toLowerCase();
-      const isPhiLabel =
-        EXACT_PHI_LABELS.has(label) ||
-        PHI_LABEL_KEYWORDS.some((keyword) => label.includes(keyword));
-      if (isPhiLabel) {
-        labelValue = labeled[2];
-        lineValues.add(labelValue);
-      }
+      const labelValue = isPhiLabel(label)
+        ? boundLabelValue(label, labeled[2])
+        : null;
+      if (labelValue) lineValues.add(labelValue);
     }
 
     if (lineValues.size === 0) {
@@ -514,9 +680,17 @@ export function deidentifySoapNote(rawText: string): DeidentifyResult {
     });
   }
 
+  cleaned = cleaned.trim();
+  const originalLength = rawText.trim().length;
+  const removedPercent =
+    originalLength === 0
+      ? 0
+      : Math.max(0, Math.round((1 - cleaned.length / originalLength) * 100));
+
   return {
-    cleaned: cleaned.trim(),
+    cleaned,
     identifiersFound,
     mentionsRedacted,
+    removedPercent,
   };
 }

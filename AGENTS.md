@@ -411,7 +411,7 @@ overwritten a moment later when that stale response resolves and calls
 that race (e.g. an abort controller) some other way.
 
 **What "Clean Note" actually does** (`lib/deidentify.ts`, pure/dependency-free, no
-network call, works on any text regardless of where it came from). Three iterations so
+network call, works on any text regardless of where it came from). Several iterations so
 far, each driven by a real failure — see the full history comment at the top of that
 file, summarized here:
 - **v1**: single-line `Label: value` pairs against an exact label list. A real
@@ -528,7 +528,7 @@ file, summarized here:
   `FAX_LINE`/`PROVIDER_PHONE_LINE`/`SECTION_TITLE_LINE`/
   `PRESCRIPTION_ELIGIBILITY_LINE`-shaped lines out of the header *before* running
   `collectIdentifiers` on it, so `NAME_PATTERN` never sees that text at all.
-- **v4.1 (current)**: verifying v4 against another real note surfaced a pre-existing,
+- **v4.1**: verifying v4 against another real note surfaced a pre-existing,
   unrelated bug — a bare `"(703) 922-0264"` (the patient's own contact number) sitting
   on its own line right under Chief Complaint was never redacted at all.
   `PHONE_PATTERN`'s shared leading `\b` sat before an alternation whose first branch
@@ -544,10 +544,56 @@ file, summarized here:
   silently fail to redact it. Fixed both by adding `toBoundaryPattern`, which only
   adds `\b` at an edge whose own character is a word character, and using it
   everywhere a captured identifier value gets turned into a replace pattern.
-- Returns `{ cleaned, identifiersFound, mentionsRedacted }` — `SoapInput.tsx` shows a
-  success toast summarizing both, or, if nothing at all was found/dropped, an explicit
+- **v5 (current)**: a real behavioral-health (Spravato) note from a different EHR came
+  back **empty** after Clean Note when pasted as one long line, and badly corrupted
+  otherwise ("History [PATIENT] Present Illness"). Its banner — `"Patient : NAME Date
+  of Birth : Aug 30, 2002 Provider Visit Type : ... Date of Visit : PAT0718 : 24 / F :
+  Nov 02, 2026"` — repeats on every page, often glued mid-sentence to clinical text.
+  Three causes, three fixes:
+  1. `LABELED_LINE` captured everything after `"Patient :"` to the end of the line as
+     the patient's *name*: the whole line then looked like "nothing but identifiers"
+     and was dropped (the entire note, on a one-line paste), and that "name" was split
+     into tokens (`of`, `Visit`, `Nov`, `24`...) and broadcast everywhere. Fixed with
+     `boundLabelValue` (cut a labeled value at the next known field label via
+     `NEXT_FIELD_LABEL`; reject a "name" over `MAX_NAME_WORDS` words or containing
+     digits, so `"Patient: 45 yo male presents..."` is no longer treated as a name) and
+     `NOT_NAME_TOKENS` (common words/numbers are never broadcast as name tokens).
+  2. No detector recognized this banner (month-name DOB, alphanumeric record id, no
+     `(id #..., dob: ...)` signature). Fixed with `DEMOGRAPHIC_BANNER`, removed as a
+     **span of text, not a whole line**, before anything else runs
+     (`stripDemographicBanners`), so clinical text glued to it survives; its name/DOB/
+     record id join `confirmedIdentifiers` and get broadcast like header values.
+     `DOB_PATTERN` now accepts month-name dates and `ID_PATTERN` accepts `Record Id` and
+     letter-prefixed ids.
+  3. `CHART_CONTENT_MARKER` didn't know `"Chief Complaints"` (plural) or psychiatric
+     headings, so the chief complaint was always dropped as "header", and when the HPI
+     heading wasn't at a line start, the first recognized heading was ASSESSMENT and
+     HPI/ROS/meds/MSE went with it. Fixed by adding those headings (`chief complaints?`,
+     `psychiatric review of symptoms`, `mental status exam(ination)`, `interval
+     history`) **and a size guard**, `shouldDropHeader`: the header is dropped wholesale
+     only if it's ≤ `MAX_HEADER_DROP_CHARS` (1000) or ≤ 15% of the note — anything
+     bigger is almost certainly unrecognized clinical content, so it's cleaned line by
+     line instead. A kept header still contributes its labeled/format-based
+     identifiers to the broadcast, but **not** `NAME_PATTERN` matches (same "COPD,
+     Exacerbation" reason as below).
+  Verified with a scratch fixture script (the same transpile-and-`require` approach as
+  "Testing a prompt change" under "Verifying changes") covering this note in four line
+  layouts (one line, one line per section, PDF-style hard wraps, HPI heading mid-line),
+  an unrecognized-first-heading note, and every older shape in this list (letterhead,
+  `(id #, dob)` banner, `COPD, Exacerbation`, `(703) 922-0264`, `Return to Office`,
+  `ALEXANDRIA, VA` vs. `US`). The old code failed all five new cases (one came back
+  empty, another kept 5%); the new code passes all of them with every older case still
+  passing.
+- Returns `{ cleaned, identifiersFound, mentionsRedacted, removedPercent }`.
+  `SoapInput.tsx` shows a success toast summarizing the first two; an explicit
   **warning** toast ("No identifying details recognized — please check the note
-  manually") rather than silently doing nothing.
+  manually") if nothing at all was found/dropped; and — taking precedence over both —
+  a warning if Clean Note removed `OVER_REMOVAL_WARNING_PERCENT` (40%) or more of the
+  note, since that almost always means clinical content was dropped by mistake (v4 and
+  v5 were both silent over-deletions). The cleaned text is still applied in that case;
+  the coder re-pastes/re-imports if something is missing. A note that legitimately
+  carries a very large insurance/care-team header can trip this too — that's an
+  acceptable false alarm for a "review this" prompt.
 
 **Why NAME_PATTERN only ever touches header lines, never body lines** (a regression
 introduced and caught while building v3, fixed before it shipped): re-running the same

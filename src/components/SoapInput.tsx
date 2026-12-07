@@ -12,6 +12,11 @@ import { SOAP_NOTE_PLACEHOLDER } from "@/lib/placeholders";
 import type { PayerType } from "@/lib/types";
 import PayerTypeSelector from "./PayerTypeSelector";
 
+// Clean Note removing more than this share of a note almost always means
+// clinical content was dropped by mistake (see lib/deidentify.ts v5), so the
+// coder is warned instead of shown a normal success toast.
+const OVER_REMOVAL_WARNING_PERCENT = 40;
+
 interface SoapInputProps {
   value: string;
   onChange: (value: string) => void;
@@ -72,11 +77,16 @@ export default function SoapInput({
   };
 
   const handleClean = () => {
-    const { cleaned, identifiersFound, mentionsRedacted } =
+    const { cleaned, identifiersFound, mentionsRedacted, removedPercent } =
       deidentifySoapNote(value);
     onChange(cleaned);
 
-    if (identifiersFound === 0) {
+    if (removedPercent >= OVER_REMOVAL_WARNING_PERCENT) {
+      toast(
+        `Clean Note removed ${removedPercent}% of the note — check that no clinical content is missing before analyzing.`,
+        { icon: "⚠️", duration: 8000 }
+      );
+    } else if (identifiersFound === 0) {
       toast(
         "No identifying details recognized — please check the note manually before analyzing.",
         { icon: "⚠️" }
